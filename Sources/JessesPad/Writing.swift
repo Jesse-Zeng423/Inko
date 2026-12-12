@@ -2,32 +2,81 @@ import AppKit
 import CoreText
 
 enum WritingFont: String, CaseIterable, Codable {
-    case sans, serif
+    case sans, serif, song = "loraSong", kai, modern, air
 
-    var label: String { self == .sans ? "Source Han Sans" : "Source Han Serif" }
-
-    private var postScriptName: String {
-        self == .sans ? "SourceHanSansCN-Regular" : "SourceHanSerifCN-Regular"
+    var postScriptName:String {
+        switch self {
+        case .sans: "SourceHanSansCN-Regular"
+        case .serif: "SourceHanSerifCN-Regular"
+        case .song: "Lora-Regular"
+        case .kai: "CrimsonPro-Regular"
+        case .modern: "InstrumentSans-Regular"
+        case .air: "WorkSans-Regular"
+        }
     }
+
+    var han:String {
+        _ = Self.registered
+        switch self {
+        case .song: return NSFont(name:"STSongti-SC-Light",size:14) != nil ? "STSongti-SC-Light" : Self.serif.postScriptName
+        case .kai: return NSFont(name:"STKaitiSC-Regular",size:14) != nil ? "STKaitiSC-Regular" : Self.serif.postScriptName
+        case .modern: return "PingFangSC-Regular"
+        case .air: return NSFont(name:"NotoSansCJKsc-DemiLight",size:14) != nil ? "NotoSansCJKsc-DemiLight" : "PingFangSC-Light"
+        default: return postScriptName
+        }
+    }
+
+    func title(_ lang:InterfaceLanguage)->String {
+        let names = ["STSongti-SC-Light":lang("Songti Light","宋体 细"),"STKaitiSC-Regular":lang("Kaiti","楷体"),
+                     "PingFangSC-Regular":lang("PingFang","苹方"),"PingFangSC-Light":lang("PingFang Light","苹方 细"),
+                     "NotoSansCJKsc-DemiLight":lang("Noto Sans SC","Noto 黑体 细"),
+                     Self.sans.postScriptName:lang("Source Han Sans","思源黑体"),
+                     Self.serif.postScriptName:lang("Source Han Serif","思源宋体")]
+        let base = names[han] ?? han
+        switch self {
+        case .modern: return base + "  ·  Instrument Sans"
+        case .air: return base + "  ·  Work Sans"
+        case .song: return base + "  ·  Lora"
+        case .kai: return base + "  ·  Crimson Pro"
+        default: return base
+        }
+    }
+    var label:String { title(.english) }
 
     private static let registered: Void = {
         let bundle = Bundle.main.url(forResource: "JessesPad_JessesPad", withExtension: "bundle")
             .flatMap(Bundle.init(url:)) ?? Bundle.module
         for face in allCases {
-            if let url = bundle.url(forResource: face.postScriptName, withExtension: "otf", subdirectory: "Fonts") {
+            if let url = bundle.url(forResource: face.postScriptName, withExtension: face == .sans || face == .serif ? "otf" : "ttf", subdirectory: "Fonts") {
                 CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+            }
+        }
+        let fm = FileManager.default
+        let noto = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Fonts/NotoSansCJKsc-DemiLight.otf")
+        if fm.isReadableFile(atPath:noto.path) { CTFontManagerRegisterFontsForURL(noto as CFURL,.process,nil) }
+        if NSFont(name:"STKaitiSC-Regular",size:14) == nil {
+            let assets = URL(fileURLWithPath:"/System/Library/AssetsV2/com_apple_MobileAsset_Font8")
+            for asset in (try? fm.contentsOfDirectory(at:assets,includingPropertiesForKeys:nil)) ?? [] {
+                let kai = asset.appendingPathComponent("AssetData/Kaiti.ttc")
+                if fm.isReadableFile(atPath:kai.path) {
+                    CTFontManagerRegisterFontsForURL(kai as CFURL,.process,nil)
+                    break
+                }
             }
         }
     }()
 
     init(from decoder: Decoder) throws {
         let stored = try decoder.singleValueContainer().decode(String.self)
-        self = stored == "song" || stored == "wenKai" || stored == "serif" ? .serif : .sans
+        self = Self(rawValue:stored) ?? (stored == "song" || stored == "wenKai" ? .serif : .sans)
     }
 
     func nsFont(size: CGFloat) -> NSFont {
         _ = Self.registered
-        return NSFont(name: postScriptName, size: size) ?? NSFont.systemFont(ofSize: size)
+        let latin = NSFont(name:postScriptName,size:size) ?? NSFont.systemFont(ofSize:size)
+        guard han != postScriptName else { return latin }
+        let descriptor = latin.fontDescriptor.addingAttributes([.cascadeList:[NSFontDescriptor(name:han,size:size)]])
+        return NSFont(descriptor:descriptor,size:size) ?? latin
     }
 }
 
@@ -81,6 +130,15 @@ struct WritingStyle: Codable, Equatable {
     var customSize: Int? = nil
     var customLineSpacing: Int? = nil
 
+    var indent: Int?
+    var typewriter: Int?
+    var highlight: Int?
+    var fade: Int?
+    var tracking: Int?
+    var paragraphGap: Int?
+    var caretStrength: Int?
+    var neutralCaret: Bool?
+
     static let sizeRange = 10...48
     static let lineSpacingRange = 110...240
 
@@ -91,7 +149,10 @@ struct WritingStyle: Codable, Equatable {
     }
 
     static let previewText = """
-    回家的路上，雨又下了起来。我在便利店门口等了一会儿，顺手打开手机里的备忘录。昨天留下的那一行还在，标题是 First Draft，下面只有几个零散的句子。我删掉了最开头的那句，重新读了一遍，觉得剩下的已经足够说清楚了。雨小了一些，我把手机收进口袋，继续往家走。
+    搬家前一天，我和姐姐坐在厨房地板上，把柜子里的杯子一只只拿出来。她挑了只缺口的，说是小时候刷牙用的那只。
+    我翻过来看，杯底印着 Made in Japan，旁边还有张没撕干净的价签。
+    「这只去年才买。」我说。
+    她看了看，还是把它包进了报纸里。
     """
 
     var nsFont: NSFont { font.nsFont(size: CGFloat(fontSize)) }
@@ -99,7 +160,9 @@ struct WritingStyle: Codable, Equatable {
 
     var paragraphStyle: NSParagraphStyle {
         let style = NSMutableParagraphStyle()
+        style.firstLineHeadIndent = CGFloat(min(4,max(0,indent ?? 0)) * fontSize)
         style.lineHeightMultiple = CGFloat(lineSpacingPercent) / 100
+        style.paragraphSpacing = CGFloat(min(36, max(0, paragraphGap ?? 0)))
         style.lineBreakMode = .byWordWrapping
         style.baseWritingDirection = .natural
         return style
@@ -108,6 +171,14 @@ struct WritingStyle: Codable, Equatable {
     var attributes: [NSAttributedString.Key: Any] { attributes(for: .ink) }
 
     func attributes(for theme: PadTheme) -> [NSAttributedString.Key: Any] {
-        [.font: nsFont, .paragraphStyle: paragraphStyle, .foregroundColor: theme.primaryNS]
+        var values: [NSAttributedString.Key: Any] = [.font: nsFont, .paragraphStyle: paragraphStyle, .foregroundColor: theme.primaryNS]
+        if let tracking, tracking != 0 { values[.kern] = CGFloat(min(40, max(0, tracking))) / 10 }
+        return values
+    }
+
+    func caret(_ theme: PadTheme) -> NSColor {
+        let base = neutralCaret == true ? theme.primaryNS : theme.accentNS
+        let amount = min(100, max(30, caretStrength ?? (theme.isDark ? 56 : 76)))
+        return theme.canvasNS.usingColorSpace(.sRGB)?.blended(withFraction: CGFloat(amount) / 100, of: base) ?? theme.caretNS
     }
 }
