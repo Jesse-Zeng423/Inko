@@ -33,9 +33,13 @@ final class MenuTests: XCTestCase {
         XCTAssertEqual(shortcut("New chapter"), "cmd-n")
         XCTAssertEqual(shortcut("New book"), "shift-cmd-n")
         XCTAssertEqual(shortcut("Hide chapters"), "cmd-1")
-        XCTAssertEqual(shortcut("Show Character Tree"), "cmd-2")
+        XCTAssertEqual(shortcut("Show Writing Aids"), "cmd-2")
         XCTAssertEqual(shortcut("Settings"), "cmd-,")
         XCTAssertEqual(shortcut("Save"), "cmd-s")
+        XCTAssertEqual(shortcut("Undo"), "cmd-z")
+        XCTAssertEqual(shortcut("Redo"), "shift-cmd-z")
+        XCTAssertEqual(item("Undo")?.action, #selector(PadDelegate.undoEdit))
+        XCTAssertEqual(item("Redo")?.action, #selector(PadDelegate.redoEdit))
     }
 
     func testChineseMenusKeepTheSameCommandsAndShortcuts() {
@@ -48,7 +52,7 @@ final class MenuTests: XCTestCase {
 
     func testLightweightMenusHideWritingAidCommands() {
         menu = PadDelegate.makeMainMenu(target: nil, lightweight: true)
-        XCTAssertNil(item("Show Character Tree"))
+        XCTAssertNil(item("Show Writing Aids"))
         XCTAssertNil(item("New person"))
         XCTAssertNil(item("Ploto"))
         XCTAssertEqual(shortcut("Settings"), "cmd-,")
@@ -65,7 +69,7 @@ final class MenuTests: XCTestCase {
     func testThePaneTogglesCanBeFoundAgainToFollowTheirPanes() {
         let view = menu.item(withTitle: "View")?.submenu
         XCTAssertEqual(view?.item(withTag: PadDelegate.chaptersTag)?.title, "Hide chapters")
-        XCTAssertEqual(view?.item(withTag: PadDelegate.peopleTag)?.title, "Show Character Tree")
+        XCTAssertEqual(view?.item(withTag: PadDelegate.peopleTag)?.title, "Show Writing Aids")
     }
 
     func testNothingOutOfScopeIsOfferedAnywhere() {
