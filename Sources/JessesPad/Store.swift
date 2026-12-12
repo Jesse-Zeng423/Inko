@@ -33,10 +33,26 @@ struct Store {
 
     // MARK: - JSON
 
+    func validID(_ id:String) -> Bool {
+        !id.isEmpty && !id.hasPrefix(".") && !id.contains("/") && !id.contains("\0")
+    }
+    func validItems(_ items:[NamedItem]) -> Bool {
+        Set(items.map(\.id)).count == items.count && items.allSatisfy { validID($0.id) }
+    }
+    private func mirror(_ url:URL) -> URL { url.appendingPathExtension("previous") }
+
     func loadLibrary() -> LibraryFile {
-        guard let data = try? Data(contentsOf: libraryURL),
-              let file = try? JSONDecoder().decode(LibraryFile.self, from: data) else { return LibraryFile() }
-        return file
+        if let data = try? Data(contentsOf: libraryURL),
+           let file = try? JSONDecoder().decode(LibraryFile.self, from: data), validItems(file.books) { return file }
+        if let data = try? Data(contentsOf:mirror(libraryURL)),
+           let index = try? JSONDecoder().decode(LibraryFile.self,from:data), validItems(index.books) {
+            return index
+        }
+        let books = files(root.appendingPathComponent("books")).compactMap { url -> NamedItem? in
+            guard let book = try? loadBook(url.lastPathComponent) else { return nil }
+            return NamedItem(id: book.id, name: book.name)
+        }
+        return LibraryFile(books: books)
     }
 
     func saveLibrary(_ file: LibraryFile) throws {
@@ -44,20 +60,31 @@ struct Store {
     }
 
     func loadBook(_ id: String) throws -> BookFile {
-        guard let data = try? Data(contentsOf: bookURL(id)),
-              let file = try? JSONDecoder().decode(BookFile.self, from: data) else { throw PadError.couldNotOpenBook }
-        return file
+        guard validID(id) else { throw PadError.couldNotOpenBook }
+        for url in [bookURL(id),mirror(bookURL(id))] {
+            if let data = try? Data(contentsOf:url),
+               let file = try? JSONDecoder().decode(BookFile.self,from:data), file.id == id,
+               validItems(file.chapters), validItems(file.people), validItems(file.story.bin.map(\.item)) {
+                return file
+            }
+        }
+        return try recoverBook(id)
     }
 
     func saveBook(_ file: BookFile) throws {
         try writeJSON(file, to: bookURL(file.id))
     }
 
-    private func writeJSON<T: Encodable>(_ value: T, to url: URL) throws {
+    private func writeJSON<T: Codable>(_ value: T, to url: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(value) else { throw PadError.couldNotSave }
+        if let old = try? Data(contentsOf: url), (try? JSONDecoder().decode(T.self,from:old)) == nil {
+            try writeAtomically(old, to: url.appendingPathExtension(UUID().uuidString + ".corrupt"))
+        }
         try writeAtomically(data, to: url)
+        // The committed index is authoritative. Mirror it for startup repair.
+        try? writeAtomically(data,to:mirror(url))
     }
 
     // MARK: - Markdown
@@ -73,7 +100,7 @@ struct Store {
 
     @discardableResult
     func writeText(_ text: String, to url: URL, expecting stamp: Date?) throws -> Date? {
-        if let stamp, let onDisk = modified(url), onDisk.timeIntervalSince(stamp) > 1.0 {
+        if let stamp, modified(url) != stamp {
             throw PadError.changedElsewhere
         }
         guard let data = text.data(using: .utf8) else { throw PadError.couldNotSave }
@@ -92,6 +119,7 @@ struct Store {
         do {
             try fm.createDirectory(at: directory, withIntermediateDirectories: true)
             let temporary = directory.appendingPathComponent(".\(UUID().uuidString).writing")
+            defer { try? fm.removeItem(at: temporary) }
             try data.write(to: temporary, options: .atomic)
             if fm.fileExists(atPath: url.path) {
                 _ = try fm.replaceItemAt(url, withItemAt: temporary)
@@ -104,7 +132,15 @@ struct Store {
     }
 
     func remove(_ url: URL) {
-        try? fm.trashItem(at: url, resultingItemURL: nil)
+        do {
+            try fm.trashItem(at: url, resultingItemURL: nil)
+        } catch {
+            // On volumes without Trash, keep a recoverable copy in the library.
+            let recovery = root.appendingPathComponent("Recovered", isDirectory: true)
+            let name = UUID().uuidString + "-" + url.lastPathComponent
+            try? fm.createDirectory(at: recovery, withIntermediateDirectories: true)
+            try? fm.moveItem(at: url, to: recovery.appendingPathComponent(name))
+        }
     }
 
     // MARK: - Making things

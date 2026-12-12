@@ -3,7 +3,40 @@ import UniformTypeIdentifiers
 import Combine
 import SwiftUI
 
-public final class PadDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
+public final class PadDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation, NSWindowDelegate {
+    static var lease: LibraryLock?
+    private var preferences: NSWindow?
+    private var card: NSPopover?
+    func showCharacterPopover(in editor:PadTextView) {
+        let selected = editor.selectedRange()
+        let screen = editor.firstRect(forCharacterRange:selected,actualRange:nil)
+        guard let win = editor.window, !screen.isEmpty else { pad.tool = .card; return }
+        let rect = editor.convert(win.convertFromScreen(screen),from:nil)
+        guard editor.visibleRect.intersects(rect) else { pad.tool = .card; return }
+        let panel = NSPopover()
+        panel.behavior = .transient
+        panel.animates = pad.animations && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        panel.contentViewController = NSHostingController(rootView:
+            QuickCard(pad:pad).padding(18).frame(width:300,height:320).background(pad.theme.canvas)
+                .foregroundStyle(pad.theme.primary).environment(\.padTheme,pad.theme)
+                .environment(\.colorScheme,pad.theme.isDark ? .dark : .light))
+        card?.close()
+        card = panel
+        panel.show(relativeTo:rect,of:editor,preferredEdge:.maxY)
+    }
+    func closeCard() { card?.close(); card = nil }
+    static func locked(_ root: URL, defaults: UserDefaults) -> Pad {
+        guard let lease = LibraryLock(root) else {
+            let alert = NSAlert()
+            alert.messageText = "Inko · 文稿库正在使用或不可写"
+            alert.informativeText = "Close the other copy of Inko or check folder permissions."
+            alert.runModal()
+            exit(1)
+        }
+        Self.lease = lease
+        return Pad(store:Store(root:root), defaults:defaults)
+    }
+
     let pad = PadDelegate.makePad()
 
     /// `--library <folder>` keeps a capture or a trial run out of the real library.
@@ -11,9 +44,22 @@ public final class PadDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         let arguments = ProcessInfo.processInfo.arguments
         if let index = arguments.firstIndex(of: "--library"), index + 1 < arguments.count {
             let root = URL(fileURLWithPath: arguments[index + 1])
-            return Pad(store: Store(root: root), defaults: UserDefaults(suiteName: "JessesPadTrial") ?? .standard)
+            return locked(root,defaults:UserDefaults(suiteName: "JessesPadTrial") ?? .standard)
         }
-        return Pad()
+        if Bundle.main.bundleIdentifier == "inkowriting.review.studio" {
+            let root = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
+                .appendingPathComponent("Inko Studio Review/Sample")
+            if !FileManager.default.fileExists(atPath:root.path), let sample = Bundle.main.url(forResource:"Sample",withExtension:nil) {
+                try? FileManager.default.createDirectory(at:root.deletingLastPathComponent(),withIntermediateDirectories:true)
+                try? FileManager.default.copyItem(at:sample,to:root)
+            }
+            UserDefaults.standard.register(defaults:["interfaceLanguage":"zh-Hans","colorTheme":"paper"])
+            return locked(root,defaults:.standard)
+        }
+        let fresh = !FileManager.default.fileExists(atPath: Store.defaultRoot.path)
+        let pad = locked(Store.defaultRoot,defaults:.standard)
+        if fresh && pad.chapterDocument != nil { pad.welcome = true }
+        return pad
     }
     private var window: NSWindow!
     private var chaptersItem: NSMenuItem!
@@ -21,13 +67,18 @@ public final class PadDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private var languageObservation: AnyCancellable?
     private var themeObservation: AnyCancellable?
     private var lightweightObservation: AnyCancellable?
+    private var appearanceObservation: NSKeyValueObservation?
     private var overlayObservation: AnyCancellable?
 
     public override init() { super.init() }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu(pad.language, lightweight: pad.lightweightMode)
+        pad.syncAppearance(NSApp.effectiveAppearance)
         buildWindow()
+        appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] app, _ in
+            self?.pad.syncAppearance(app.effectiveAppearance)
+        }
         languageObservation = pad.$language.dropFirst().removeDuplicates().sink { [weak self] language in
             guard let self else { return }
             self.buildMenu(language, lightweight: self.pad.lightweightMode)
@@ -40,13 +91,22 @@ public final class PadDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             .receive(on: DispatchQueue.main).sink { [weak self] _ in self?.focusWriting() }
         themeObservation = pad.$theme.dropFirst().removeDuplicates().sink { [weak self] in self?.applyWindowTheme($0) }
         DispatchQueue.main.async { [weak self] in self?.focusWriting() }
-        if let index = ProcessInfo.processInfo.arguments.firstIndex(of: "--capture"),
+        if ProcessInfo.processInfo.arguments.contains("--library"),
+           let index = ProcessInfo.processInfo.arguments.firstIndex(of: "--capture"),
            index + 1 < ProcessInfo.processInfo.arguments.count {
             let folder = ProcessInfo.processInfo.arguments[index + 1]
             Capture.run(pad: pad, window: window, into: URL(fileURLWithPath: folder))
         }
     }
 
+    public func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard pad.flush() else { return false }
+        preferences?.close()
+        return true
+    }
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        pad.flush() ? .terminateNow : .terminateCancel
+    }
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     public func applicationWillTerminate(_ notification: Notification) { pad.saveEverything() }
     public func applicationDidResignActive(_ notification: Notification) { pad.saveEverything() }
@@ -57,7 +117,9 @@ public final class PadDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 760),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
-        window.title = "Inko"
+        window.title = Bundle.main.bundleIdentifier == "inkowriting.review.studio" ? "Inko 1.0 · Review" : "Inko"
+        window.identifier = NSUserInterfaceItemIdentifier("manuscript")
+        window.delegate = self
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.backgroundColor = pad.theme.canvasNS
@@ -65,16 +127,15 @@ public final class PadDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         window.isMovableByWindowBackground = false
         window.contentMinSize = NSSize(width: 720, height: 460)
         window.isReleasedWhenClosed = false
-        // The red, yellow, and green controls would be the only colour on screen.
-        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-            window.standardWindowButton(button)?.isHidden = true
-        }
         let host = NSHostingView(rootView: RootView(pad: pad))
         host.sizingOptions = []          // the window decides its size, never the layout
         host.wantsLayer = true
         host.layer?.backgroundColor = pad.theme.canvasNS.cgColor
         window.contentView = host
         window.center()
+        if !ProcessInfo.processInfo.arguments.contains("--library") {
+            window.setFrameAutosaveName("InkoMain")
+        }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         self.window = window
@@ -87,7 +148,7 @@ public final class PadDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
 
     func focusWriting() {
-        guard let content = window?.contentView, let text = Self.firstWritingView(in: content) else { return }
+        guard !pad.welcome, pad.overlay == .none, let content = window?.contentView, let text = Self.firstWritingView(in: content) else { return }
         window.makeFirstResponder(text)
     }
 
@@ -118,6 +179,7 @@ public final class PadDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
+        appMenu.addItem(withTitle: lang("About Inko", "关于 Inko"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(withTitle: lang("Settings", "设置"), action: #selector(showText), keyEquivalent: ",").target = target
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: lang("Hide Inko", "隐藏 Inko"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
@@ -155,8 +217,9 @@ public final class PadDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
         let editItem = NSMenuItem()
         let editMenu = NSMenu(title: lang("Edit", "编辑"))
-        editMenu.addItem(withTitle: lang("Undo", "撤销"), action: NSSelectorFromString("undo:"), keyEquivalent: "z")
-        let redo = editMenu.addItem(withTitle: lang("Redo", "重做"), action: NSSelectorFromString("redo:"), keyEquivalent: "z")
+        editMenu.addItem(withTitle: lang("Undo", "撤销"), action: #selector(undoEdit), keyEquivalent: "z").target = target
+        let redo = editMenu.addItem(withTitle: lang("Redo", "重做"), action: #selector(redoEdit), keyEquivalent: "z")
+        redo.target = target
         redo.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: lang("Cut", "剪切"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
@@ -188,14 +251,20 @@ public final class PadDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: lang("View", "显示"))
         viewMenu.delegate = target as? NSMenuDelegate
+        if !lightweight {
+            viewMenu.addItem(withTitle:lang("Quick character","人物速查"),action:#selector(showCard),keyEquivalent:"j").target = target
+        }
+        viewMenu.addItem(withTitle:lang("History","历史版本"),action:#selector(history),keyEquivalent:"5").target = target
+        let focus = viewMenu.addItem(withTitle: lang("Focus mode", "专注模式"), action: #selector(toggleFocus), keyEquivalent: "s")
+        focus.keyEquivalentModifierMask = [.command, .control]
+        focus.target = target
         let chapters = viewMenu.addItem(withTitle: lang("Hide chapters", "隐藏章节"), action: #selector(toggleChapters), keyEquivalent: "1")
         chapters.tag = chaptersTag
         chapters.target = target
         if !lightweight {
-            let people = viewMenu.addItem(withTitle: lang("Show Character Tree", "显示人物树"), action: #selector(togglePeople), keyEquivalent: "2")
+            let people = viewMenu.addItem(withTitle: lang("Show Writing Aids", "显示辅助功能"), action: #selector(togglePeople), keyEquivalent: "2")
             people.tag = peopleTag
             people.target = target
-            viewMenu.addItem(withTitle: "Ploto", action: #selector(showPloto), keyEquivalent: "3").target = target
         }
         viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: lang("Increase Font Size", "放大字号"), action: #selector(increaseFontSize), keyEquivalent: "=").target = target
@@ -221,12 +290,35 @@ public final class PadDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     public func menuNeedsUpdate(_ menu: NSMenu) {
         let lang = pad.language
         chaptersItem?.title = pad.chaptersVisible ? lang("Hide chapters", "隐藏章节") : lang("Show chapters", "显示章节")
-        peopleItem?.title = pad.overlay == .writingAids ? lang("Hide Character Tree", "隐藏人物树") : lang("Show Character Tree", "显示人物树")
+        peopleItem?.title = pad.overlay == .writingAids ? lang("Hide Writing Aids", "隐藏辅助功能") : lang("Show Writing Aids", "显示辅助功能")
     }
 
     // MARK: - Menu actions
 
-    @objc func showText() { pad.overlay = pad.overlay == .text ? .none : .text }
+    @objc func showCard() { pad.showCard() }
+    @objc func history() {
+        guard pad.chapterDocument != nil, pad.flush() else { return }
+        preferences?.orderOut(nil)
+        window.makeKeyAndOrderFront(nil)
+        pad.tool = .history
+    }
+
+    @objc func showText() {
+        if preferences == nil {
+            let panel = NSWindow(contentRect:NSRect(x:0,y:0,width:900,height:620),
+                                 styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
+            panel.contentMinSize = NSSize(width:500,height:420)
+            panel.isReleasedWhenClosed = false
+            let host = NSHostingView(rootView: SettingsHost(pad:pad))
+            host.sizingOptions = []
+            panel.contentView = host
+            panel.center()
+            panel.setFrameAutosaveName("InkoPreferences")
+            preferences = panel
+        }
+        preferences?.title = pad.language("Settings","设置")
+        preferences?.makeKeyAndOrderFront(nil)
+    }
 
     @objc func increaseFontSize() { pad.setFontSize(pad.style.fontSize + 1) }
     @objc func decreaseFontSize() { pad.setFontSize(pad.style.fontSize - 1) }
@@ -240,10 +332,25 @@ public final class PadDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     @objc func newBook() { pad.newBook() }
     @objc func newPerson() { pad.newPerson() }
-    @objc func saveNow() { pad.saveEverything() }
+    @objc func saveNow() { pad.saveEverything(confirm:true) }
+
+    // The chapter, character note and trial editor each own a separate history.
+    private var activeHistory: UndoManager? {
+        guard let window = NSApp.keyWindow else { return nil }
+        if let editor = window.firstResponder as? NSTextView {
+            guard !editor.hasMarkedText() else { return nil }
+            return editor.undoManager
+        }
+        return window.firstResponder?.undoManager ?? window.undoManager
+    }
+
+    @objc func undoEdit() { activeHistory?.undo() }
+    @objc func redoEdit() { activeHistory?.redo() }
 
     public func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
+        case #selector(undoEdit): return activeHistory?.canUndo == true
+        case #selector(redoEdit): return activeHistory?.canRedo == true
         case #selector(exportChapter): return pad.chapterID != nil
         case #selector(exportBook): return pad.chapters.isEmpty == false
         default: return true
@@ -307,6 +414,11 @@ public final class PadDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         alert.beginSheetModal(for: window)
     }
 
+    @objc func toggleFocus() {
+        pad.overlay = .none
+        pad.focusMode.toggle()
+    }
+
     @objc func toggleChapters() {
         pad.overlay = .none
         pad.chaptersVisible.toggle()
@@ -314,5 +426,17 @@ public final class PadDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
 
     @objc func togglePeople() { pad.toggleWritingAids() }
-    @objc func showPloto() { if !pad.lightweightMode { pad.overlay = .ploto } }
+}
+
+struct SettingsHost: View {
+    @ObservedObject var pad: Pad
+    @Environment(\.accessibilityReduceMotion) var reduced
+    var body: some View {
+        TextOverlay(pad:pad)
+            .environment(\.padTheme,pad.theme).environment(\.interfaceLanguage,pad.language)
+            .environment(\.motion,pad.animations && !reduced)
+            .environment(\.colorScheme,pad.theme.isDark ? .dark : .light)
+            .tint(pad.theme.activeLine)
+            .animation(pad.animations && !reduced ? .easeInOut(duration:0.22) : nil,value:pad.theme)
+    }
 }

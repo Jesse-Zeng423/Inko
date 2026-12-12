@@ -262,7 +262,7 @@ final class PadTests: XCTestCase {
     }
 
     func testWritingChoicesCoverExactlyTheNamedOptions() {
-        XCTAssertEqual(WritingFont.allCases.map(\.label), ["Source Han Sans", "Source Han Serif"])
+        XCTAssertEqual(WritingFont.allCases.map(\.postScriptName), ["SourceHanSansCN-Regular", "SourceHanSerifCN-Regular", "Lora-Regular", "CrimsonPro-Regular", "InstrumentSans-Regular", "WorkSans-Regular"])
         XCTAssertEqual(WritingSize.allCases.map(\.points), [12, 14, 16, 18, 21, 24, 28, 32])
         XCTAssertEqual(WritingLineSpace.allCases.map(\.label), ["Tight", "Calm", "Open"])
         XCTAssertEqual(WritingLineSpace.allCases.map(\.multiple), [1.45, 1.70, 1.95])

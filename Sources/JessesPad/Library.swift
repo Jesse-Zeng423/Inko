@@ -23,6 +23,7 @@ struct BookFile: Codable, Equatable {
     var name: String
     var chapters: [NamedItem] = []
     var people: [NamedItem] = []
+    var details: StoryData?
     var writingAids: WritingAids? = nil
 }
 
@@ -37,7 +38,7 @@ enum PadError: Error, Equatable {
     func message(_ lang: InterfaceLanguage) -> String {
         switch self {
         case .couldNotSave: return lang("This could not be saved. Your text is still open. Try again.", "保存失败。文字仍保留在编辑器里，请重试。")
-        case .changedElsewhere: return lang("This was changed somewhere else. Your text is still open. Try again.", "文件在其他地方被修改了。文字仍保留在编辑器里，请重试。")
+        case .changedElsewhere: return lang("File changed on disk. Retry archives the disk version before saving yours.", "磁盘文件已更改。重试会先将外部版本存入历史，再保存当前文字。")
         case .couldNotOpenBook: return lang("This book could not be opened. Choose it again.", "无法打开这本书，请重新选择。")
         }
     }

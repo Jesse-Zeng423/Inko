@@ -8,6 +8,8 @@ enum Capture {
         var steps: [(String, () -> Void)] = []
 
         steps.append(("1-editor", {
+            pad.language = .chinese
+            pad.theme = .paper
             pad.chaptersVisible = false
             pad.overlay = .none
         }))
@@ -21,7 +23,15 @@ enum Capture {
         steps.append(("4-text", {
             pad.overlay = .text
         }))
+        steps.append(("focus", {
+            pad.overlay = .none
+            pad.focusMode = true
+            pad.theme = .graphite
+        }))
         steps.append(("5-narrow", {
+            pad.focusMode = false
+            pad.language = .english
+            pad.theme = .parchment
             pad.overlay = .none
             window.setContentSize(NSSize(width: 760, height: 520))
         }))
